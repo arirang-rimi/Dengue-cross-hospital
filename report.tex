@@ -1,0 +1,453 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathpazo}
+\usepackage[scaled=0.92]{helvet}
+\usepackage{microtype}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx,booktabs,tabularx,array,multirow}
+\usepackage[table]{xcolor}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.misc,calc}
+\usepackage[most]{tcolorbox}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{ink}{HTML}{14213D}
+\definecolor{accent}{HTML}{C8553D}
+\definecolor{blueish}{HTML}{2F6690}
+\definecolor{soft}{HTML}{F3F1EC}
+
+\titleformat{\section}{\sffamily\Large\bfseries\color{ink}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\sffamily\large\bfseries\color{ink}}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\sffamily\normalsize\bfseries\color{ink}}{\thesubsubsection}{0.5em}{}
+\captionsetup{font=small,labelfont={bf,sf,color=ink},margin=0.5em}
+\setlist{itemsep=2pt,topsep=3pt}
+\renewcommand{\arraystretch}{1.15}
+
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\sffamily\small\color{gray}CSE445 Machine Learning}
+\fancyhead[R]{\sffamily\small\color{gray}Does a dengue model travel?}
+\fancyfoot[C]{\sffamily\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+
+\newtcolorbox{finding}[1][]{enhanced,breakable,colback=soft,colframe=accent,boxrule=0pt,leftrule=3pt,arc=0pt,
+  left=8pt,right=8pt,top=5pt,bottom=5pt,fontupper=\small,title={\sffamily\bfseries #1},coltitle=accent,
+  attach title to upper,after title={\quad}}
+
+\newcommand{\pct}{\%}
+
+\begin{document}
+
+%================ TITLE =================
+\begin{titlepage}
+\thispagestyle{empty}
+\vspace*{1.2cm}
+{\sffamily\color{accent}\bfseries\large CSE445 Machine Learning \textbullet\ Final Project Report}\\[0.6cm]
+{\sffamily\color{ink}\bfseries\fontsize{30}{36}\selectfont Does a Dengue Model Travel?}\\[0.35cm]
+{\sffamily\color{ink}\Large Testing blood-count models for dengue across four\\[2pt] Bangladeshi hospitals}\\[1.2cm]
+
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \foreach \i/\n/\c in {0/Dhaka hospitals/accent,1/Dhaka 36 areas/blueish,2/Jamalpur/ink,3/Munshiganj/gray} {
+    \node[draw=\c,line width=1pt,rounded corners=3pt,minimum width=3.3cm,minimum height=1.0cm,font=\sffamily\small,text=\c] (h\i) at (\i*3.9,0) {\n};
+  }
+  \foreach \a/\b in {0/1,1/2,2/3} {\draw[-{Latex[length=2mm]},thick,ink!60] (h\a.east) -- (h\b.west);}
+  \draw[-{Latex[length=2mm]},thick,ink!60] (h3.south) |- ++(0,-0.55) -| (h0.south);
+  \node[font=\sffamily\footnotesize\itshape,text=ink!70] at (5.85,-0.85) {train at one, test at another};
+\end{tikzpicture}
+
+\vfill
+\begin{tabular}{@{}ll@{}}
+\sffamily\bfseries Course & CSE445 Section 1, Fall 2026 \\
+\sffamily\bfseries Faculty & Dr.\ Sifat Momen \\
+\sffamily\bfseries Institution & North South University, Dhaka \\
+\sffamily\bfseries Submitted & 20 December 2026
+\end{tabular}
+\end{titlepage}
+
+%================ ABSTRACT =================
+\begin{abstract}
+\noindent Machine-learning models that diagnose dengue from a routine blood count often report accuracy above 0.93, but almost always on data from a single source. We asked whether such a model still works at a hospital it has never seen. We combined four public Bangladeshi datasets (2,943 patients) on the four values they share: age, sex, platelet count and white-cell count. While auditing them, we found that two published datasets contain copied and synthetic-looking rows. After removing these, we compared logistic regression, random forest and XGBoost inside each hospital and across hospitals, explained their decisions with SHAP, and tested how to use them safely. Inside a hospital, all three models were equally good. At a new hospital, logistic regression lost almost nothing (mean AUC 0.925 to 0.922), while random forest and XGBoost lost 7 to 8 points, down to 0.66 in the worst case. SHAP showed why: tree models learn hospital-specific platelet cut-offs. Decision thresholds also failed to transfer, but resetting them with about 100 local patients restored sensitivity to about 95\pct. Our conclusion: use a simple model, and recalibrate it locally before use.
+\end{abstract}
+
+\vspace{0.4cm}
+\begin{finding}[In one line]
+A dengue model built at one hospital should not be used at another as it is. Simple models travel well; tree models do not; and every model needs its decision threshold reset with local patients.
+\end{finding}
+
+%================ 1 INTRODUCTION =================
+\section{Introduction}
+
+\subsection{What this project is}
+Dengue is one of Bangladesh's most serious recurring health problems. The 2023 outbreak was the largest and deadliest on record, with 321,179 reported cases and 1,705 deaths, twice the deaths of the previous 23 years combined \cite{who2023,hasan2024}. The standard confirmatory tests, NS1 antigen and IgM/IgG serology, cost money and time, and they are not always available in small clinics. A complete blood count (CBC), on the other hand, is cheap and is ordered for almost every fever patient. Dengue leaves a clear mark on it: platelets and white cells usually fall.
+
+Many studies therefore train machine-learning models to recognise dengue from CBC values, and they report high accuracy. But nearly all of them train and test on the same dataset, from the same hospital, with the same machines, staff and patient mix. A model that scores 0.95 there may behave very differently in another hospital. This is the question our project answers:
+
+\begin{center}
+\sffamily\color{ink}\bfseries Does a dengue model trained at one hospital still work at another hospital?
+\end{center}
+
+\subsection{Why it matters}
+\begin{itemize}
+  \item \textbf{Real use means a new hospital.} A model is only useful if it can be moved to clinics that did not help build it. If it silently fails there, dengue patients are sent home.
+  \item \textbf{Accuracy inside one dataset can mislead.} We show that two models with the same within-hospital AUC can behave very differently elsewhere.
+  \item \textbf{Bangladesh has the data to test this.} Four independent public datasets now exist, from Dhaka, Jamalpur and Munshiganj, which makes a cross-hospital test possible for the first time with open data. The closest earlier study on two of these datasets modelled each one separately and listed cross-dataset testing as future work \cite{arxiv2026}.
+  \item \textbf{Data quality is part of safety.} While preparing the data, we found duplicated and synthetic-looking records in two published datasets. Detecting such problems before training is as important as the model itself.
+\end{itemize}
+
+\subsection{What we deliver}
+\begin{enumerate}
+  \item A cleaned, harmonised dataset of 2,943 patients from four sites, with a documented audit of the problems we removed.
+  \item A comparison of three models inside each hospital, with class-imbalance handling and nested hyperparameter tuning.
+  \item A full cross-hospital evaluation: a train-on-one, test-on-another grid, leave-one-hospital-out, and a comparison with the clinical rule ``platelets below 150''.
+  \item An explanation of \emph{why} some models transfer and others do not (SHAP).
+  \item A safety layer: probability calibration, a ``not sure, do the NS1 test'' option, and a local threshold reset.
+\end{enumerate}
+
+%================ 2 METHODOLOGY =================
+\section{Methodology}
+
+Figure~\ref{fig:pipeline} shows the seven phases of the project. Each is described below.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=ink,fill=white,rounded corners=3pt,line width=0.8pt,minimum width=2.35cm,minimum height=1.25cm,align=center,font=\sffamily\scriptsize},
+  num/.style={circle,fill=accent,text=white,font=\sffamily\bfseries\scriptsize,inner sep=1.5pt},
+  arr/.style={-{Latex[length=2mm]},thick,ink!60}]
+  \node[box] (a) {Collect\\4 public\\datasets};
+  \node[box,right=0.38cm of a] (b) {Audit and\\remove copied/\\synthetic rows};
+  \node[box,right=0.38cm of b] (c) {Clean and\\harmonise\\4 shared features};
+  \node[box,right=0.38cm of c] (d) {Models inside\\each hospital};
+  \node[box,below=0.9cm of d] (e) {Cross-hospital\\testing};
+  \node[box,left=0.38cm of e] (f) {Explain\\(SHAP)};
+  \node[box,left=0.38cm of f] (g) {Uncertainty\\and safety};
+  \node[box,left=0.38cm of g,fill=soft,draw=accent] (h) {Recommendation};
+  \foreach \x/\n in {a/1,b/2,c/3,d/4,e/5,f/6,g/7} {\node[num] at (\x.north west) {\n};}
+  \draw[arr] (a)--(b); \draw[arr] (b)--(c); \draw[arr] (c)--(d); \draw[arr] (d)--(e);
+  \draw[arr] (e)--(f); \draw[arr] (f)--(g); \draw[arr] (g)--(h);
+\end{tikzpicture}
+\caption{Project pipeline. Phases 1--3 prepare the data; phase 4 builds models; phases 5--7 test whether they travel, explain why, and make them safe to use.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Phase 1: Data collection}
+We used four public tabular datasets from Mendeley Data (Table~\ref{tab:data}). Each row is one patient; each has a dengue result and a blood count. Only four measurements are present in all four: \textbf{age, sex, platelet count and white-cell count (WBC)}. All cross-hospital work uses only these four. Each site also has extra columns, used only inside that site (Phase 4).
+
+\begin{table}[h]
+\centering\small
+\caption{The four datasets after cleaning. ``Platelet AUC'' is how well platelet count alone separates dengue from non-dengue (0.5 = useless, 1 = perfect).}
+\label{tab:data}
+\begin{tabularx}{\textwidth}{@{}l l r r r X r@{}}
+\toprule
+Site & Source & Raw rows & Clean & Dengue & Extra columns (site only) & Platelet AUC \\
+\midrule
+Dhaka hospitals & \cite{d_dhakahosp} & 1,329 & 675 & 80.7\pct & hct, rbc, lymphocytes, neutrophils & 0.784 \\
+Dhaka 36 areas & \cite{d_dhaka36} & 1,000 & 999 & 53.4\pct & fever duration, temperature, 5 symptoms, housing & 0.909 \\
+Jamalpur & \cite{d_jamalpur} & 1,523 & 251 & 59.0\pct & 14 further blood-count values & 0.993 \\
+Munshiganj & \cite{d_munshiganj} & 1,018 & 1,018 & 68.5\pct & fever, fever duration, 4 symptoms & 0.991 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Phase 2: Auditing the data}
+Our first cross-hospital run gave a surprising result: every model scored about 0.53 AUC at Jamalpur, no better than guessing, even though Jamalpur is a hospital dataset with platelet counts. Instead of accepting this, we checked the file row by row. Figure~\ref{fig:quality} shows what we found.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_quality.pdf}
+\caption{Platelet counts in the published Jamalpur file, in the order the rows appear. Only the first 252 rows behave like real patients: low platelets mean dengue. The next 271 are near-copies of those rows with the labels mixed up, and the last 1,000 have random-looking values with three decimal places, where platelets say nothing about dengue. (The plot is drawn from our first combined file, in which 12 of the copied rows were already missing, so the middle block shows 259 rows.)}
+\label{fig:quality}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Jamalpur:} only the first 252 of 1,523 rows were kept. Rows 252 to 522 (271 rows) are copies of genuine rows with a few columns altered and the labels mixed up, and rows 523 to 1,522 (1,000 rows) are random-looking (Figure~\ref{fig:quality}). One exact duplicate among the kept rows was then removed, leaving 251.
+  \item \textbf{Dhaka hospitals:} a 590-row block (rows 447 to 1,036) was removed. Rows 447 to 856 (410 rows) are copies of earlier rows with each column multiplied by a fixed factor, such as WBC $\times$1.1 and platelets $\times$1.0 or $\times$1.05; 409 of the 410 match a genuine row in every column. Rows 857 to 1,036 (180 rows) are non-dengue rows that reuse blood values from earlier rows with new ages and platelet counts. A further 33 rows that repeat all five blood values of an earlier row were then removed, and 3 patients who were entered twice.
+  \item \textbf{Munshiganj} looks generated as well (three-decimal values, near-perfect separation). It was kept, because it is the published data, but every result for it is marked as suspicious. Phase 6 later showed why.
+\end{itemize}
+
+\subsection{Phase 3: Cleaning and harmonisation}
+For each site we:
+\begin{enumerate}
+  \item standardised column names and removed empty ``Unnamed'' columns and ID columns;
+  \item coded sex as 1 = male, 0 = female, and the dengue result as 1 = positive, 0 = negative;
+  \item converted platelets and WBC to thousands per microlitre wherever a site stored full counts (median above 1,000);
+  \item removed \textbf{leaking columns}: NS1, IgG and IgM in the Dhaka 36 areas file, because they \emph{are} the diagnosis;
+  \item removed columns that were constant or more than 50\pct\ empty (ALT and AST);
+  \item removed impossible values: age outside 0--110, platelets or WBC below 1, haematocrit outside 10--70, RBC outside 1--9 (28 rows, all in Dhaka hospitals);
+  \item removed exact duplicates.
+\end{enumerate}
+The result is one cleaned file per hospital with all its columns, plus one combined file with the four shared features (2,943 patients after removing one duplicate). Figure~\ref{fig:platelets} shows the main signal at each site.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_platelets.pdf}
+\caption{Platelet distribution for dengue (red) and non-dengue (blue) patients after cleaning. The groups overlap most at Dhaka hospitals, which makes it the hardest site. Munshiganj shows two narrow, fully separated peaks, a pattern rarely seen in real patients.}
+\label{fig:platelets}
+\end{figure}
+
+\subsection{Phase 4: Models inside each hospital}
+\paragraph{Models.} We compared three standard classifiers for tabular data:
+\begin{itemize}
+  \item \textbf{Logistic regression}, on standardised features. It learns one weight per feature, so its effect is a smooth trend.
+  \item \textbf{Random forest}, 300 trees. It averages many decision trees, each built from yes/no splits.
+  \item \textbf{XGBoost}, 300 boosted trees, depth 4, learning rate 0.05. It builds trees one after another, each correcting the last.
+\end{itemize}
+The random seed was 42 throughout.
+
+\paragraph{Evaluation.} Stratified 5-fold cross-validation, repeated 5 times (25 folds), reported as mean $\pm$ standard deviation. The main metric is \textbf{AUC}, the probability that a random dengue patient is ranked above a random non-dengue patient. AUC does not depend on a decision threshold. We also report \textbf{recall} (share of dengue patients caught), \textbf{specificity} (share of non-dengue patients correctly cleared) and \textbf{F1}.
+
+\paragraph{Class imbalance.} Dengue patients are the majority at every site (53--81\pct). We compared no correction, class weights, and SMOTE oversampling. SMOTE was placed inside the training pipeline so that it never saw the test fold.
+
+\paragraph{Tuning.} Hyperparameters were tuned with \emph{nested} cross-validation: a random search over 15 settings chosen by an inner 3-fold loop, and scored on an outer 5-fold loop of patients the search never saw.
+
+\paragraph{Shared vs.\ full features.} Each model was trained twice per site: on the four shared features, and on all of that site's columns.
+
+\subsection{Phase 5: Cross-hospital testing}
+Only the four shared features were used, so that a model trained at one site can be applied at another.
+\begin{enumerate}
+  \item \textbf{Cross-hospital grid.} Train on all patients of hospital A; test on all patients of hospital B. Repeated for every pair and every model ($4\times 4$ grid). The diagonal holds the within-hospital cross-validated AUC.
+  \item \textbf{Leave-one-hospital-out.} Train on the other hospitals combined; test on the one left out. Munshiganj was kept out of training because of its suspicious data.
+  \item \textbf{Fair drop.} For each pair, the transfer AUC is compared with the \emph{test} hospital's own within-hospital AUC. This separates ``the model got worse'' from ``this hospital is simply harder''.
+  \item \textbf{ML vs.\ the clinical rule.} Each model is compared with the simple rule ``platelets below 150 $\times10^3$/\textmu L means dengue''.
+  \item \textbf{Threshold transfer.} A cut-off chosen at the training hospitals to catch 90\pct\ of dengue cases is applied unchanged at the new hospital.
+  \item \textbf{Local reset.} The new hospital labels $n = 25$, 50 or 100 of its own patients and uses them to reset the cut-off; results are averaged over 20 random draws.
+\end{enumerate}
+
+\subsection{Phase 6: Explainability}
+We used \textbf{SHAP}, which splits each prediction into one contribution per feature: how far that feature pushed the prediction towards or away from dengue. We used LinearExplainer for logistic regression and TreeExplainer for the tree models. We produced:
+\begin{itemize}
+  \item a summary of feature effects at each site;
+  \item \textbf{platelet dependence plots}: the platelet effect learned at one hospital, drawn over the platelet ranges of the other hospitals;
+  \item a check of how many new-hospital patients fall outside the training range.
+\end{itemize}
+We also used single-feature cut-off rules to test whether any site's label could have been \emph{created} from a threshold.
+
+\subsection{Phase 7: Uncertainty and safety}
+\begin{enumerate}
+  \item \textbf{Calibration:} do predicted probabilities match real dengue rates? We measured this with reliability curves, the Brier score and the expected calibration error (ECE), inside each hospital and after transfer. We compared plain, class-weighted, and class-weighted plus Platt-scaled logistic regression; SMOTE was not used, because it distorts probabilities.
+  \item \textbf{A ``not sure, do the NS1 test'' zone:} two cut-offs. Above the upper one, predict dengue; below the lower one, predict not dengue; in between, refer the patient for NS1. The zone is the narrowest one that reaches recall $\geq 0.95$ and specificity $\geq 0.90$ on the patients the model decides, chosen by nested cross-validation.
+  \item \textbf{Local reset,} repeated with stricter recall targets (95\pct\ and 98\pct), using 25--200 local patients.
+\end{enumerate}
+
+%================ 3 RESULTS =================
+\section{Results}
+
+\subsection{Inside one hospital, all models look equally good}
+Table~\ref{tab:within} shows within-hospital AUC on the four shared features. All three models are within about 0.02 of each other at every site. Dhaka hospitals is clearly the hardest site.
+
+\begin{table}[h]
+\centering\small
+\caption{Within-hospital AUC (5-fold CV), four shared features.}
+\label{tab:within}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Site & Logistic regression & Random forest & XGBoost \\
+\midrule
+Dhaka hospitals & 0.789 & 0.800 & 0.809 \\
+Dhaka 36 areas & 0.922 & 0.931 & 0.936 \\
+Jamalpur & 0.993 & 0.989 & 0.989 \\
+Munshiganj$^\dagger$ & 0.995 & 0.991 & 0.987 \\
+\bottomrule
+\multicolumn{4}{@{}l}{\footnotesize $^\dagger$ suspicious data; see Section~\ref{sec:suspicious}.}
+\end{tabular}
+\end{table}
+
+\paragraph{Extra columns help only where the shared four fall short.} With each site's full feature set (Figure~\ref{fig:sharedfull}), AUC at Dhaka hospitals rose from 0.79--0.81 to 0.82--0.85. Jamalpur and Munshiganj were already at about 0.99. Dhaka 36 areas jumped to 0.998, but five yes/no symptom columns alone reached 0.987; without them the realistic score is 0.960.
+
+\paragraph{Imbalance handling and tuning.} Imbalance handling mattered only at Dhaka hospitals (80.7\pct\ dengue). Without it, the models called almost everyone dengue: specificity was 0.30--0.43. Class weights or SMOTE raised it to 0.57--0.73. Nested tuning changed AUC by between $-0.016$ and $+0.007$, always less than one fold-to-fold standard deviation, so the default settings were kept.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_shared_full.png}
+\caption{AUC with the four shared features (grey) and each site's full feature set (blue), mean $\pm$ SD over 25 folds.}
+\label{fig:sharedfull}
+\end{figure}
+
+\subsection{At a new hospital, only the simple model holds up}
+Figure~\ref{fig:grid} is the central result of the project. Logistic regression gives almost the same AUC at a hospital whatever it was trained on; its columns are nearly constant. Random forest and XGBoost lose accuracy away from the diagonal, worst when trained on Dhaka hospitals and tested on Jamalpur (0.69 and 0.66).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_grid.pdf}
+\caption{Cross-hospital AUC. Rows: hospital the model was trained on. Columns: hospital it was tested on. Diagonal (bold): within-hospital 5-fold CV.}
+\label{fig:grid}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{How much AUC is lost at a new hospital. Left: mean over the grid. Right: ``fair drop'', each transfer compared with the test hospital's own within-hospital AUC (in AUC points; from the explainability notebook).}
+\label{tab:drop}
+\begin{tabular}{@{}lcccc|cc@{}}
+\toprule
+ & Within & Cross-hospital & Drop & Worst & Fair drop & Fair drop \\
+Model & (mean) & (mean) &  & case & mean & worst \\
+\midrule
+Logistic regression & 0.925 & 0.922 & \textbf{0.003} & 0.789 & \textbf{0.4} & 1.9 \\
+Random forest & 0.928 & 0.855 & 0.073 & 0.685 & 6.9 & 29.9 \\
+XGBoost & 0.931 & 0.850 & 0.081 & 0.664 & 6.5 & 31.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Leave-one-hospital-out} confirms this (Table~\ref{tab:loso}): logistic regression has the highest AUC at every held-out hospital.
+
+\begin{table}[h]
+\centering\small
+\caption{Leave-one-hospital-out: trained on the other hospitals, tested on the one left out.}
+\label{tab:loso}
+\begin{tabular}{@{}lccc|ccc@{}}
+\toprule
+ & \multicolumn{3}{c|}{AUC} & \multicolumn{3}{c}{F1 (cut-off 0.5)} \\
+Held-out site & LogReg & RF & XGB & LogReg & RF & XGB \\
+\midrule
+Dhaka hospitals & \textbf{0.794} & 0.752 & 0.762 & 0.825 & 0.733 & 0.808 \\
+Dhaka 36 areas & \textbf{0.918} & 0.830 & 0.859 & 0.874 & 0.769 & 0.799 \\
+Jamalpur & \textbf{0.987} & 0.879 & 0.906 & 0.908 & 0.803 & 0.850 \\
+Munshiganj & \textbf{0.991} & 0.976 & 0.983 & 0.845 & 0.895 & 0.904 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{finding}[Key finding 1]
+Within-hospital accuracy hides the difference. Inside one hospital, the three models are within 0.02 AUC of each other. At a new hospital, logistic regression loses 0.4 AUC points on average, while random forest and XGBoost lose 7 and lose up to 32 points in the worst case.
+\end{finding}
+
+\subsection{Why tree models fail to travel}
+Figure~\ref{fig:shap} shows the platelet effect learned at Jamalpur, drawn over the platelet values of the other hospitals.
+\begin{itemize}
+  \item \textbf{Logistic regression} learns one smooth curve: the lower the platelets, the stronger the push towards dengue. Every new patient gets a slightly different score, so ranking is preserved at any hospital.
+  \item \textbf{Random forest and XGBoost} learn a \textbf{staircase}: one push below a cut-off, another above it, and flat outside the training range. The cut-off is fitted to the training hospital: it sits near 98 at Dhaka hospitals, 123 at Dhaka 36 areas, 150 at Jamalpur and 177 at Munshiganj.
+  \item The middle 98\pct\ of platelet values is about 73--271 at Jamalpur and 76--324 at Munshiganj, but 48--49\pct\ of Dhaka hospitals patients fall below these ranges. For them a tree model gives the same score to everyone, so it cannot rank them.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_shap_jamalpur.png}
+\caption{SHAP effect of platelets for models trained at Jamalpur (black dots), over the platelet ranges of the other hospitals (coloured histograms). Grey bands lie outside the training range. Logistic regression is smooth; the tree models are step functions.}
+\label{fig:shap}
+\end{figure}
+
+\paragraph{Why Dhaka hospitals is hard for every model.} It has the fewest non-dengue patients (130), its platelet distribution differs strongly from every other site (Kolmogorov--Smirnov statistic 0.34--0.51, $p<10^{-39}$), and platelets alone separate dengue less well there (0.784, vs.\ 0.909--0.993 elsewhere). SHAP on the full-feature model shows that the extra blood values carry 46--71\pct\ of the model's importance. Yet each extra column on its own adds only 0.000--0.014 AUC, and all four together add 0.031, within one fold-to-fold standard deviation.
+
+\subsection{Machine learning vs.\ the clinical rule}
+On the four shared features, the best model only matches the doctor's rule ``platelets below 150'' (Table~\ref{tab:rule}). The real difference is in the threshold. A cut-off learned elsewhere to catch 90\pct\ of dengue cases often fails at the new hospital: random forest caught only 46--54\pct\ at three hospitals. The fixed rule, which uses a physical number rather than a learned probability, caught 82--99\pct.
+
+\begin{table}[h]
+\centering\small
+\caption{ML (trained on the other hospitals) vs.\ the rule ``platelets $<150$''. Model recall uses a cut-off set to catch 90\pct\ of dengue at the training hospitals.}
+\label{tab:rule}
+\begin{tabular}{@{}lcc|cccc@{}}
+\toprule
+ & \multicolumn{2}{c|}{AUC} & \multicolumn{4}{c}{Recall at the new hospital} \\
+Tested on & Rule & LogReg & Rule & LogReg & RF & XGB \\
+\midrule
+Dhaka hospitals & 0.784 & 0.794 & 0.820 & 0.763 & \textbf{0.499} & 0.594 \\
+Dhaka 36 areas & 0.909 & 0.918 & 0.917 & 0.959 & 0.782 & 0.880 \\
+Jamalpur & 0.993 & 0.987 & 0.986 & 0.986 & \textbf{0.541} & 0.791 \\
+Munshiganj & 0.991 & 0.991 & 0.918 & 0.918 & \textbf{0.456} & 0.826 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{finding}[Key finding 2]
+A good AUC is not a safe model. Random forest kept an AUC of 0.976 at Munshiganj but caught only 46\pct\ of its dengue patients, because its decision threshold did not carry over.
+\end{finding}
+
+\subsection{Making the model safe to use}
+\paragraph{Calibration.} Inside a hospital, plain logistic regression is well calibrated. Class weights distort the probabilities at Dhaka hospitals (mean prediction 58\pct\ vs.\ a real rate of 81\pct; Brier score 0.175); Platt scaling repairs this (0.120). After transfer to Dhaka hospitals, calibration breaks: the Brier score rises to 0.19--0.22 and the mean prediction is 59--74\pct\ (Figure~\ref{fig:calib}). The probabilities from another hospital cannot be read at face value.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\textwidth]{figs/fig_calibration.png}
+\caption{Reliability curves for weighted + Platt logistic regression at each test hospital. Grey: within-hospital. Coloured: trained at another hospital. The dashed diagonal is perfect calibration.}
+\label{fig:calib}
+\end{figure}
+
+\paragraph{``Not sure, do the NS1 test.''} With the targets recall $\geq 0.95$ and specificity $\geq 0.90$ on decided patients, Jamalpur and Munshiganj meet them with no referrals, and Dhaka 36 areas refers 37.6\pct\ of patients. At Dhaka hospitals, 94.7\pct\ would have to be referred: on four features, the model cannot safely decide for most patients there. Zones also failed to transfer: one learned at Dhaka hospitals referred 99--100\pct\ of other hospitals' patients.
+
+\paragraph{Local reset.} Table~\ref{tab:local} and Figure~\ref{fig:local} show what happens when the new hospital uses a few of its own patients to reset the cut-off. Recall returns to the target with about 100 patients. At Dhaka hospitals this costs specificity: catching 95\pct\ of dengue means clearing only 38\pct\ of non-dengue patients.
+
+\begin{table}[h]
+\centering\small
+\caption{Resetting the cut-off with local patients (target: catch 90\pct\ of dengue). Mean of 20 random draws.}
+\label{tab:local}
+\begin{tabular}{@{}llcc|cc@{}}
+\toprule
+ & & \multicolumn{2}{c|}{Recall} & \multicolumn{2}{c}{Specificity} \\
+Held-out site & Model & no reset & 100 local & no reset & 100 local \\
+\midrule
+Dhaka hospitals & LogReg & 0.763 & 0.890 & 0.662 & 0.462 \\
+Dhaka hospitals & XGBoost & 0.594 & 0.884 & 0.731 & 0.462 \\
+Dhaka 36 areas & LogReg & 0.959 & 0.879 & 0.601 & 0.826 \\
+Jamalpur & XGBoost & 0.791 & 0.896 & 0.864 & 0.630 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_local.pdf}
+\caption{Dhaka hospitals (the hardest site): a cut-off brought from other hospitals catches 81\pct\ of dengue however many local patients are available. A cut-off reset on local patients reaches 95\pct\ (dotted line) with about 100 patients, at the cost of specificity.}
+\label{fig:local}
+\end{figure}
+
+\subsection{Two datasets look generated}\label{sec:suspicious}
+\begin{itemize}
+  \item \textbf{Munshiganj.} A single rule, ``WBC $\leq 7$'', classifies 98.6\pct\ of patients correctly, and ``platelets $\leq 167$'' classifies 98.3\pct\ correctly. Of 641 dengue patients, 637 satisfy both; of 321 non-dengue patients, 316 satisfy neither. The label was most likely created from these two thresholds, so Munshiganj results say little about real diagnosis.
+  \item \textbf{Dhaka 36 areas.} The five symptoms carry about 61\pct\ of the full model's importance; 92.6\pct\ of patients with retro-orbital pain and 91.3\pct\ of those with a rash have dengue. Symptoms such as headache are common in many fevers, so this near-perfect separation is unrealistic. We treat 0.960 (without symptoms) as the honest full-feature score.
+\end{itemize}
+
+\begin{finding}[Key finding 3]
+Data problems can reverse a conclusion. Before cleaning, Jamalpur looked impossible to predict (AUC about 0.53); after removing the copied and random rows, its real patients are among the easiest (0.99). Two of four public datasets showed signs of generated data.
+\end{finding}
+
+%================ 4 CONCLUSION =================
+\section{Conclusion}
+We set out to test whether a dengue model built from a routine blood count still works at a hospital it has never seen. Using four public Bangladeshi datasets, we reached four conclusions:
+\begin{enumerate}
+  \item \textbf{Simple models travel; tree models do not.} Logistic regression lost 0.003 AUC on average at a new hospital; random forest and XGBoost lost 0.07--0.08, and up to 0.32 in the worst pair. SHAP shows the reason: tree models learn hospital-specific platelet cut-offs and go flat outside their training range.
+  \item \textbf{Thresholds and probabilities do not travel.} Even when ranking is preserved, a cut-off or probability learned elsewhere can miss half of the dengue cases. Resetting the cut-off with about 100 locally labelled patients restores recall to 0.88--0.95.
+  \item \textbf{On these four features, ML matches the clinical rule ``platelets below 150'' but does not beat it.} Extra blood values help where platelets alone are weak, as at Dhaka hospitals.
+  \item \textbf{Public medical datasets must be audited before use.} Two of the four contained copied or synthetic-looking records, which changed our results completely until they were removed.
+\end{enumerate}
+
+\begin{tcolorbox}[enhanced,colback=ink,colframe=ink,coltext=white,arc=2pt,boxrule=0pt,left=10pt,right=10pt,top=8pt,bottom=8pt]
+\sffamily\textbf{Recommendation for a clinic.} Use logistic regression on age, sex, platelets and WBC. Before use, label about 100 local patients and reset the cut-off on them. Keep the NS1 test for uncertain patients, and expect to need it often in hospitals like Dhaka hospitals, where the blood count alone is a weak signal.
+\end{tcolorbox}
+
+\paragraph{Limitations.} Only four features are shared by all sites. Jamalpur has only 251 real patients after cleaning. Sites define dengue differently (NS1, IgM/IgG or a clinical outcome), which may explain part of the gap between them. Two of four datasets look partly generated. Standard deviations are fold-to-fold variation, not formal confidence intervals.
+
+\paragraph{Future work.} The next steps are to collect a prospective, verified dataset from a new hospital, to test domain-adaptation methods against simple local recalibration, and to add widely available CBC values (haematocrit, lymphocytes) as shared features.
+
+%================ REFERENCES =================
+\begin{thebibliography}{9}\small
+\bibitem{d_dhakahosp} Dengue haematology and clinical dataset, Dhaka hospitals. Mendeley Data, dataset jsbmtk8hty, v4. \url{https://data.mendeley.com/datasets/jsbmtk8hty/4}
+\bibitem{d_dhaka36} Dengue dataset from 36 areas of Dhaka. Mendeley Data, dataset zdtc3n6xv2. \url{https://data.mendeley.com/datasets/zdtc3n6xv2}
+\bibitem{d_jamalpur} Dengue fever haematological dataset, Jamalpur. Mendeley Data, dataset 6fsrsk3mb8, v2. \url{https://data.mendeley.com/datasets/6fsrsk3mb8/2}
+\bibitem{d_munshiganj} Dengue clinical dataset, Munshiganj. Mendeley Data, dataset 673swz9tb4. \url{https://data.mendeley.com/datasets/673swz9tb4}
+\bibitem{arxiv2026} Machine-learning dengue prediction on the Jamalpur and Dhaka hospital datasets. arXiv preprint 2610.14813, 2026.
+\bibitem{who2023} World Health Organization. Disease Outbreak News: Dengue -- Bangladesh. 11 August 2023. \url{https://www.who.int/emergencies/disease-outbreak-news/item/2023-DON481}
+\bibitem{hasan2024} M.~N.~Hasan et al. Shifting geographical transmission patterns: characterizing the 2023 fatal dengue outbreak in Bangladesh. medRxiv, 2024. doi:10.1101/2024.03.24.24304789
+\end{thebibliography}
+
+%================ APPENDIX =================
+\appendix
+\section*{Appendix: Code}
+Each phase has its own notebook in the project repository.
+\begin{tabularx}{\textwidth}{@{}l l X@{}}
+\toprule
+Notebook & Phase & Content \\
+\midrule
+\texttt{1\_data\_cleaning} & 1--3 & Data loading, removal of copied/synthetic rows, cleaning, harmonisation, EDA \\
+\texttt{2\_within\_hospital} & 4 & Within-hospital models, shared vs.\ full features, class imbalance, nested tuning \\
+\texttt{3\_cross\_hospital} & 2, 5 & Data-quality audit, cross-hospital grid, leave-one-hospital-out, rule comparison, local cut-off reset \\
+\texttt{4\_explainability\_shap} & 6 & SHAP explainability, why Dhaka hospitals is hard, why tree models transfer worse, suspicious-feature checks \\
+\texttt{5\_uncertainty\_safety} & 7 & Calibration, ``not sure, do NS1'' zone, local recalibration at stricter targets \\
+\bottomrule
+\end{tabularx}
+
+\end{document}
